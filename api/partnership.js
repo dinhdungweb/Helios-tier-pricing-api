@@ -4,6 +4,7 @@ const DEFAULT_ALLOWED_ORIGINS =
 const SHOPIFY_API_VERSION = '2026-07';
 const SHOPIFY_SHOP = normalizeShopDomain(process.env.SHOPIFY_SHOP);
 const SHOPIFY_ACCESS_TOKEN = String(process.env.SHOPIFY_ACCESS_TOKEN || '').trim();
+const COLLABORATION_TEMPLATE = 'templates/page.co-hoi-hop-tac.json';
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 5;
@@ -62,16 +63,17 @@ module.exports = async (req, res) => {
     });
   }
 
-  const submission = {
-    email: normalizeEmail(body.email),
+  const collaboration = templateFile === COLLABORATION_TEMPLATE;
+  const submission = collaboration ? parseCollaboration(body) : {
     reason: cleanText(body.reason, 5000),
     goal: cleanText(body.goal, 5000),
     expectedSupport: cleanText(body.expected_support, 5000),
-    documentLinks: cleanText(body.document_links, 3000),
-    pageUrl: cleanText(body.page_url, 1000)
+    documentLinks: cleanText(body.document_links, 3000)
   };
+  submission.email = normalizeEmail(body.email);
+  submission.pageUrl = cleanText(body.page_url, 1000);
 
-  const validationError = validateSubmission(submission);
+  const validationError = validateSubmission(submission, collaboration);
   if (validationError) {
     return res.status(400).json({ error: 'Invalid submission', message: validationError });
   }
@@ -88,8 +90,8 @@ module.exports = async (req, res) => {
         from: fromEmail,
         to: [recipientEmail],
         reply_to: submission.email,
-        subject: messages.message('partnership_subject', { email: submission.email }),
-        text: buildEmailText(submission)
+        subject: messages.message(collaboration ? 'collaboration_subject' : 'partnership_subject', { email: submission.email }),
+        text: collaboration ? buildCollaborationEmail(submission) : buildEmailText(submission)
       })
     });
 
@@ -164,7 +166,8 @@ async function loadPublishedSectionRecipient(templateFile, sectionId) {
   const template = parseShopifyJson(content);
   const sectionKey = normalizePublishedSectionKey(sectionId);
   const configuredSection = template.sections && template.sections[sectionKey];
-  if (!configuredSection || configuredSection.type !== 'partnership-contact-form') {
+  const expectedType = templateFile === COLLABORATION_TEMPLATE ? 'collaboration' : 'partnership-contact-form';
+  if (!configuredSection || configuredSection.type !== expectedType) {
     throw new Error('Partnership section was not found in the published template');
   }
 
@@ -212,14 +215,54 @@ function parseShopifyJson(content) {
   return JSON.parse(withoutComments);
 }
 
-function validateSubmission(submission) {
+function parseCollaboration(body) {
+  const country = cleanText(body.country, 150);
+  const visiting = ['content', 'travel'].includes(body.collaboration_kind)
+    && !/^(VN|Viet\s?Nam|Việt Nam)$/i.test(country);
+  return {
+    name: cleanText(body.name, 200),
+    phone: cleanText(body.phone, 50),
+    country,
+    type: cleanText(body.collaboration_type, 200),
+    profile: cleanText(body.profile, 1000),
+    idea: cleanText(body.idea, 5000),
+    timeline: cleanText(body.timeline, 500),
+    question: cleanText(body.question, 500),
+    answer: cleanText(body.answer, 3000),
+    arrival: visiting ? cleanText(body.arrival, 10) : '',
+    departure: visiting ? cleanText(body.departure, 10) : ''
+  };
+}
+
+function validateSubmission(submission, collaboration) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(submission.email)) {
     return messages.message('invalid_email');
+  }
+  if (collaboration) {
+    if (!submission.name || !submission.phone || !submission.country || !submission.type || !submission.idea) {
+      return messages.message('required_fields');
+    }
+    if (submission.arrival && submission.departure && submission.departure < submission.arrival) {
+      return messages.message('invalid_visit_dates');
+    }
+    return '';
   }
   if (!submission.reason || !submission.goal || !submission.expectedSupport) {
     return messages.message('required_fields');
   }
   return '';
+}
+
+function buildCollaborationEmail(submission) {
+  const lines = [messages.message('collaboration_heading'), ''];
+  for (const key of ['name', 'email', 'phone', 'country', 'type', 'profile', 'timeline', 'arrival', 'departure']) {
+    if (submission[key]) lines.push(messages.message('collaboration_' + key) + ': ' + submission[key]);
+  }
+  lines.push('', messages.message('collaboration_idea'), submission.idea);
+  if (submission.answer) {
+    lines.push('', submission.question || messages.message('collaboration_answer'), submission.answer);
+  }
+  return [...lines, ...emailFooter(submission)].join('\n');
 }
 
 function buildEmailText(submission) {
@@ -239,10 +282,16 @@ function buildEmailText(submission) {
     '',
     messages.message('document_links'),
     submission.documentLinks || messages.message('none'),
+    ...emailFooter(submission)
+  ].join('\n');
+}
+
+function emailFooter(submission) {
+  return [
     '',
     messages.message('source_page', { page: submission.pageUrl || messages.message('unknown') }),
     messages.message('vietnam_time', { time: formatVietnamTime(new Date()) })
-  ].join('\n');
+  ];
 }
 
 function formatVietnamTime(date) {

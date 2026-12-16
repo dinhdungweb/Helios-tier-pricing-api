@@ -63,6 +63,74 @@ test('ignores a forged recipient and uses the published section value', async ()
   }
 });
 
+const proposal = {
+  template_file: 'templates/page.co-hoi-hop-tac.json',
+  section_id: 'template--123__main',
+  email: 'creator@example.org',
+  name: 'Lan Nguyen',
+  phone: '+84 123456789',
+  country: 'France',
+  collaboration_kind: 'content',
+  collaboration_type: 'Sáng tạo nội dung',
+  profile: 'https://example.org/lan',
+  idea: 'Quay phim về nghề bạc',
+  timeline: 'Tháng 2',
+  question: 'Bạn sử dụng kênh nào?',
+  answer: 'YouTube',
+  arrival: '2027-02-01',
+  departure: '2027-02-10',
+  page_url: 'https://helios.vn/pages/co-hoi-hop-tac-voi-helios'
+};
+
+test('collaboration uses the published recipient and includes all active fields in the email', async t => {
+  const emails = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.includes('myshopify.com')) {
+      assert.equal(JSON.parse(options.body).variables.filename, proposal.template_file);
+      return shopifyThemeResponse('team@example.org', 'main', 'collaboration', proposal.template_file);
+    }
+    assert.equal(url, 'https://api.resend.com/emails');
+    emails.push(JSON.parse(options.body));
+    return { ok: true };
+  });
+
+  for (const country of ['France', 'Vietnam']) {
+    const req = createRequest();
+    req.body = { ...proposal, country, recipient_email: 'other@example.org' };
+    const res = createResponse();
+    await handler(req, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+  }
+  assert.equal(emails.length, 2);
+  const email = emails[0];
+  assert.deepEqual(email.to, ['team@example.org']);
+  assert.equal(email.reply_to, proposal.email);
+  assert.match(email.subject, /Cơ hội hợp tác HELIOS/);
+  for (const key of ['name', 'email', 'phone', 'country', 'collaboration_type', 'profile', 'idea',
+    'timeline', 'question', 'answer', 'arrival', 'departure', 'page_url']) {
+    assert.ok(email.text.includes(proposal[key]), key);
+  }
+  assert.doesNotMatch(email.text, /12–24/);
+  assert.ok(!emails[1].text.includes(proposal.arrival));
+  assert.ok(!emails[1].text.includes(proposal.departure));
+});
+
+test('invalid or automated proposals never reach the mail provider', async t => {
+  const network = t.mock.method(global, 'fetch', async () => { throw new Error('Unexpected request'); });
+  for (const [changes, status] of [
+    [{ phone: ' ' }, 400], [{ idea: '' }, 400], [{ email: 'invalid' }, 400],
+    [{ departure: '2027-01-02' }, 400], [{ company_website: 'bot' }, 200]
+  ]) {
+    const req = createRequest();
+    req.body = { ...proposal, ...changes };
+    const res = createResponse();
+    await handler(req, res);
+    assert.equal(res.statusCode, status);
+  }
+  assert.equal(network.mock.callCount(), 0);
+});
+
 function createRequest(overrides = {}) {
   return {
     method: 'POST',
@@ -84,11 +152,12 @@ function createRequest(overrides = {}) {
   };
 }
 
-function shopifyThemeResponse(recipientEmail) {
+function shopifyThemeResponse(recipientEmail, key = 'partnership_contact_form_Fiyrqp',
+  type = 'partnership-contact-form', filename = 'templates/page.helios-partnership.json') {
   const template = {
     sections: {
-      partnership_contact_form_Fiyrqp: {
-        type: 'partnership-contact-form',
+      [key]: {
+        type,
         settings: { recipient_email: recipientEmail }
       }
     }
@@ -102,7 +171,7 @@ function shopifyThemeResponse(recipientEmail) {
           nodes: [{
             files: {
               nodes: [{
-                filename: 'templates/page.helios-partnership.json',
+                filename,
                 body: { content: JSON.stringify(template) }
               }],
               userErrors: []
