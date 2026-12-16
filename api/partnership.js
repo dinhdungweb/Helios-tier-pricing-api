@@ -217,8 +217,7 @@ function parseShopifyJson(content) {
 
 function parseCollaboration(body) {
   const country = cleanText(body.country, 150);
-  const visiting = ['content', 'travel'].includes(body.collaboration_kind)
-    && !/^(VN|Viet\s?Nam|Việt Nam)$/i.test(country);
+  const visiting = country && !/^(VN|Viet\s?Nam|Việt Nam)$/i.test(country);
   return {
     name: cleanText(body.name, 200),
     phone: cleanText(body.phone, 50),

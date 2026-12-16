@@ -94,15 +94,19 @@ test('collaboration uses the published recipient and includes all active fields 
     return { ok: true };
   });
 
-  for (const country of ['France', 'Vietnam']) {
+  const kinds = ['content', 'music', 'loan', 'product', 'event', 'travel'];
+  for (const [index, kind] of kinds.entries()) {
     const req = createRequest();
-    req.body = { ...proposal, country, recipient_email: 'other@example.org' };
+    req.headers['x-forwarded-for'] = '198.51.100.' + (index + 1);
+    req.body = { ...proposal, collaboration_kind: kind, recipient_email: 'other@example.org' };
     const res = createResponse();
     await handler(req, res);
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.success, true);
+    assert.ok(emails[index].text.includes(proposal.arrival), kind);
+    assert.ok(emails[index].text.includes(proposal.departure), kind);
   }
-  assert.equal(emails.length, 2);
+  assert.equal(emails.length, kinds.length);
   const email = emails[0];
   assert.deepEqual(email.to, ['team@example.org']);
   assert.equal(email.reply_to, proposal.email);
@@ -112,8 +116,14 @@ test('collaboration uses the published recipient and includes all active fields 
     assert.ok(email.text.includes(proposal[key]), key);
   }
   assert.doesNotMatch(email.text, /12–24/);
-  assert.ok(!emails[1].text.includes(proposal.arrival));
-  assert.ok(!emails[1].text.includes(proposal.departure));
+  const domestic = createRequest();
+  domestic.body = { ...proposal, country: 'Vietnam' };
+  const res = createResponse();
+  await handler(domestic, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(emails.length, kinds.length + 1);
+  assert.ok(!emails.at(-1).text.includes(proposal.arrival));
+  assert.ok(!emails.at(-1).text.includes(proposal.departure));
 });
 
 test('invalid or automated proposals never reach the mail provider', async t => {
